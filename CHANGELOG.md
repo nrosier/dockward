@@ -4,7 +4,21 @@ All notable changes are recorded here. Versions follow semantic versioning.
 
 ## Unreleased
 
+## 0.9.8 - 2026-12-05
+
+### Fixed
 - Fixed the bundled Trivy version showing as unknown on the About dialog and the health page Scanners card (#508). The startup read of `trivy --version` had a 5 second limit, and the 176 MB Trivy binary can take longer than that to start on a slow or CPU-limited host, so the read was dropped. The limit is now 30 seconds and the Trivy and Grype reads run concurrently, so startup is not slower. A failed read now logs its reason (`spawn`, `timeout`, `exit` or `parse`), never the output.
+
+### Security
+- Bumped pin-project-lite from 0.2.18 to 0.2.19. The 0.2.18 release was yanked, which made `cargo audit` fail the required Rust check on main (PR #510).
+
+### Changed
+- Dependency updates through Renovate (PRs #504 to #507): the anchore/sbom-action v0.24.4 and anchore/scan-action v7.4.3 CI actions, @types/react v19.3.3, and the `ghcr.io/nrosier/dockward:latest` docker digest pin.
+
+### Upgrade notes
+- No migration.
+- The bundled scanners are unchanged: Trivy v0.76.2 (built with klauspost/compress v1.20.5) and Grype v0.122.1.
+- The Trivy version read at startup now waits up to 30 seconds.
 
 ## 0.9.7 - 2026-11-24
 
