@@ -4,6 +4,8 @@ All notable changes are recorded here. Versions follow semantic versioning.
 
 ## Unreleased
 
+- Fixed the bundled Trivy version showing as unknown on the About dialog and the health page Scanners card (#508). The startup read of `trivy --version` had a 5 second limit, and the 176 MB Trivy binary can take longer than that to start on a slow or CPU-limited host, so the read was dropped. The limit is now 30 seconds and the Trivy and Grype reads run concurrently, so startup is not slower. A failed read now logs its reason (`spawn`, `timeout`, `exit` or `parse`), never the output.
+
 ## 0.9.7 - 2026-11-24
 
 ### Security

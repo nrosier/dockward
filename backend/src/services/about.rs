@@ -20,7 +20,10 @@ use crate::services::scanner::version::Version;
 use crate::services::scanner::{Scanner, environment};
 
 /// How long one version read may take.
-pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
+///
+/// Trivy is a 176 MB binary and its `--version` can take several seconds on a slow or
+/// CPU-limited host, so the limit is generous (#508). The two reads run concurrently.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The longest version token that is accepted.
 const MAX_VERSION_LEN: usize = 64;
@@ -34,13 +37,16 @@ pub struct About {
 }
 
 impl About {
-    /// Reads both scanner versions. The two reads run one after the other, each with its own
-    /// timeout.
+    /// Reads both scanner versions. The two reads run concurrently, each with its own timeout.
     pub async fn read(cache_root: &Path, trivy: &Path, grype: &Path) -> Self {
+        let (trivy, grype) = tokio::join!(
+            read_version(Scanner::Trivy, trivy, &["--version"], cache_root),
+            read_version(Scanner::Grype, grype, &["version"], cache_root),
+        );
         Self {
             dockward: env!("CARGO_PKG_VERSION").to_owned(),
-            trivy: read_version(Scanner::Trivy, trivy, &["--version"], cache_root).await,
-            grype: read_version(Scanner::Grype, grype, &["version"], cache_root).await,
+            trivy,
+            grype,
         }
     }
 
@@ -151,24 +157,72 @@ async fn scanner_view(
     })
 }
 
+/// Why a version read failed. Logged by name only, never with any output of the binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    /// The program is not an absolute path, or could not be started.
+    Spawn,
+    /// The binary did not finish within `READ_TIMEOUT`, or could not be waited for.
+    Timeout,
+    /// The binary exited with a non-zero status.
+    Exit,
+    /// The output had no acceptable `Version:` token.
+    Parse,
+}
+
+impl ReadFailure {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Spawn => "spawn",
+            Self::Timeout => "timeout",
+            Self::Exit => "exit",
+            Self::Parse => "parse",
+        }
+    }
+}
+
 async fn read_version(
     scanner: Scanner,
     program: &Path,
     args: &[&str],
     cache_root: &Path,
 ) -> Option<String> {
-    let name = scanner.key();
-    let version = run(scanner, program, args, cache_root).await;
-    match &version {
-        Some(_) => tracing::info!(binary = name, "scanner version read"),
-        None => tracing::warn!(binary = name, "scanner version could not be read"),
-    }
-    version
+    read_version_with(scanner, program, args, cache_root, READ_TIMEOUT).await
 }
 
-async fn run(scanner: Scanner, program: &Path, args: &[&str], cache_root: &Path) -> Option<String> {
+async fn read_version_with(
+    scanner: Scanner,
+    program: &Path,
+    args: &[&str],
+    cache_root: &Path,
+    timeout: Duration,
+) -> Option<String> {
+    let name = scanner.key();
+    match run(scanner, program, args, cache_root, timeout).await {
+        Ok(version) => {
+            tracing::info!(binary = name, "scanner version read");
+            Some(version)
+        }
+        Err(reason) => {
+            tracing::warn!(
+                binary = name,
+                reason = reason.as_str(),
+                "scanner version could not be read"
+            );
+            None
+        }
+    }
+}
+
+async fn run(
+    scanner: Scanner,
+    program: &Path,
+    args: &[&str],
+    cache_root: &Path,
+    timeout: Duration,
+) -> Result<String, ReadFailure> {
     if !program.is_absolute() {
-        return None;
+        return Err(ReadFailure::Spawn);
     }
     let child = Command::new(program)
         .args(args)
@@ -179,16 +233,16 @@ async fn run(scanner: Scanner, program: &Path, args: &[&str], cache_root: &Path)
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .ok()?;
+        .map_err(|_| ReadFailure::Spawn)?;
     // On a timeout the future is dropped, and `kill_on_drop` ends the child.
-    let output = tokio::time::timeout(READ_TIMEOUT, child.wait_with_output())
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
-        .ok()?
-        .ok()?;
+        .map_err(|_| ReadFailure::Timeout)?
+        .map_err(|_| ReadFailure::Timeout)?;
     if !output.status.success() {
-        return None;
+        return Err(ReadFailure::Exit);
     }
-    parse_version(&String::from_utf8_lossy(&output.stdout))
+    parse_version(&String::from_utf8_lossy(&output.stdout)).ok_or(ReadFailure::Parse)
 }
 
 /// Finds the `Version: X` line of the output and returns `vX`. Both scanners print it. A token
@@ -285,8 +339,76 @@ mod tests {
         let dir = temp("hang");
         let trivy = script(&dir, "trivy", "sleep 30");
         let started = std::time::Instant::now();
-        let version = read_version(Scanner::Trivy, &trivy, &["--version"], &dir).await;
+        let version = read_version_with(
+            Scanner::Trivy,
+            &trivy,
+            &["--version"],
+            &dir,
+            Duration::from_millis(500),
+        )
+        .await;
         assert_eq!(version, None);
         assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn the_read_timeout_allows_a_slow_trivy_start() {
+        // The old 5 s limit made a slow Trivy start read as unknown (#508).
+        assert!(READ_TIMEOUT >= Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn a_slow_binary_within_the_limit_is_read() {
+        let dir = temp("slow");
+        let trivy = script(&dir, "trivy", "sleep 1; echo 'Version: 0.76.2'");
+        // Fails with a limit shorter than the start time, passes with a longer one.
+        let short = run(
+            Scanner::Trivy,
+            &trivy,
+            &["--version"],
+            &dir,
+            Duration::from_millis(200),
+        )
+        .await;
+        assert_eq!(short, Err(ReadFailure::Timeout));
+        let long = run(Scanner::Trivy, &trivy, &["--version"], &dir, READ_TIMEOUT).await;
+        assert_eq!(long.as_deref(), Ok("v0.76.2"));
+    }
+
+    #[tokio::test]
+    async fn the_two_reads_run_concurrently() {
+        let dir = temp("concurrent");
+        let trivy = script(&dir, "trivy", "sleep 2; echo 'Version: 0.76.2'");
+        let grype = script(&dir, "grype", "sleep 2; echo 'Version: 0.121.3'");
+        let started = std::time::Instant::now();
+        let about = About::read(&dir, &trivy, &grype).await;
+        assert_eq!(about.trivy.as_deref(), Some("v0.76.2"));
+        assert_eq!(about.grype.as_deref(), Some("v0.121.3"));
+        assert!(started.elapsed() < Duration::from_millis(3500));
+    }
+
+    #[tokio::test]
+    async fn a_failure_has_a_reason() {
+        let dir = temp("reason");
+        async fn t(p: &Path, dir: &Path) -> Result<String, ReadFailure> {
+            run(
+                Scanner::Trivy,
+                p,
+                &["--version"],
+                dir,
+                Duration::from_secs(5),
+            )
+            .await
+        }
+        assert_eq!(
+            t(Path::new("relative"), &dir).await,
+            Err(ReadFailure::Spawn)
+        );
+        assert_eq!(t(&dir.join("absent"), &dir).await, Err(ReadFailure::Spawn));
+        let bad = script(&dir, "bad", "echo 'Version: 1'; exit 3");
+        assert_eq!(t(&bad, &dir).await, Err(ReadFailure::Exit));
+        let odd = script(&dir, "odd", "echo 'nothing useful'");
+        assert_eq!(t(&odd, &dir).await, Err(ReadFailure::Parse));
+        assert_eq!(ReadFailure::Timeout.as_str(), "timeout");
     }
 }
