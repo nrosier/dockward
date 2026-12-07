@@ -8,6 +8,8 @@
 #   - "ARG <NAME>_VERSION=vX.Y.Z" equal to the comment, and "ARG <NAME>_COMMIT=<40 hex>",
 #   - a "git clone ... --branch "$<NAME>_VERSION" https://github.com/<repo>.git" line,
 #   - a check that the clone's HEAD equals $<NAME>_COMMIT.
+# The grype stage also pins the ar fork (#399): "ARG AR_FORK_COMMIT=<40 hex>", and a replace of
+# github.com/blakesmith/ar by github.com/sbomify/ar@${AR_FORK_COMMIT}.
 # And a builder stage "FROM [--platform=...] golang:<v>-alpine@sha256:<64 hex> AS gobuild" with
 # "ARG GO_VERSION=go<v>" equal to the image tag's Go release.
 # --remote (needs network and git): also checks that each upstream tag resolves to the pinned commit
@@ -84,6 +86,21 @@ check() {
   if [ "$ok" = 1 ]; then echo "ok: ${name} ${version} ${repo}@${commit}"; fi
 }
 
+check_ar_fork() {
+  local fork
+  fork="$(grep -E '^ARG AR_FORK_COMMIT=' "$dockerfile" | head -n1 | sed -E 's/^ARG AR_FORK_COMMIT=//' || true)"
+  if ! printf '%s' "$fork" | grep -Eq '^[0-9a-f]{40}$'; then
+    bad "ARG AR_FORK_COMMIT is not a 40 hex commit: '${fork}'"
+    return
+  fi
+  if ! grep -Fq 'go mod edit -replace "github.com/blakesmith/ar=github.com/sbomify/ar@${AR_FORK_COMMIT}"' "$dockerfile"; then
+    bad "grype build does not replace github.com/blakesmith/ar by github.com/sbomify/ar@\${AR_FORK_COMMIT}"
+    return
+  fi
+  echo "ok: grype ar fork github.com/sbomify/ar@${fork}"
+}
+
 check trivy aquasecurity/trivy
 check grype anchore/grype
+check_ar_fork
 exit "$fail"

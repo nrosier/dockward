@@ -4,6 +4,9 @@ All notable changes are recorded here. Versions follow semantic versioning.
 
 ## Unreleased
 
+### Security
+- Grype is built with the fixed github.com/sbomify/ar fork (commit 4e0f3d6) in place of github.com/blakesmith/ar, fixing GO-2026-6905 (#399). A crafted .deb in a scanned image could crash the Grype process through a negative member size in an ar header. The Grype version is unchanged (v0.122.1).
+
 ## 0.9.8 - 2026-12-05
 
 ### Fixed
