@@ -84,17 +84,30 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Tag v0.122.1 is an annotated tag (object 7f47ebe808ea6c8162d3bc630efc237c533c545c) on commit
 # 8f3ddeddc4a4ed6314248aaf0a7c510f98db8882. Build tags from upstream .goreleaser.yaml at the tag. The
 # version is injected without the leading v, as goreleaser's {{.Version}} does.
+# The module github.com/blakesmith/ar is replaced by the fork github.com/sbomify/ar at the pinned
+# commit AR_FORK_COMMIT. Upstream ar parses a negative member size from an ar header and then panics
+# (slice bounds out of range) or seeks a negative length, so a crafted .deb in a scanned image can
+# crash Grype (GO-2026-6905, issue #399). The fork rejects the header with ErrNegativeSize and keeps
+# the module path, so a replace directive is enough. `go mod edit` and `go mod tidy` change go.mod
+# and go.sum in the cloned source only, and the build fails unless the binary reports the fork.
+# REMOVE the replace, AR_FORK_COMMIT and the fork guard once upstream blakesmith/ar is fixed and
+# Grype ships with that version.
 FROM gobuild AS grype
 ARG GRYPE_VERSION=v0.122.1
 ARG GRYPE_COMMIT=8f3ddeddc4a4ed6314248aaf0a7c510f98db8882
+ARG AR_FORK_COMMIT=4e0f3d6ee7e13b3a9d540f26dd28cbafd0527fbf
 WORKDIR /src/grype
 RUN git clone --quiet --depth 1 --branch "$GRYPE_VERSION" https://github.com/anchore/grype.git . \
     && test "$(git rev-parse HEAD)" = "$GRYPE_COMMIT" \
     || { echo "grype $GRYPE_VERSION does not resolve to $GRYPE_COMMIT" >&2; exit 1; }
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -tags "containers_image_openpgp,exclude_graphdriver_btrfs" -ldflags="-s -w -X main.version=${GRYPE_VERSION#v}" -o /out/grype ./cmd/grype \
-    && test "$(go version /out/grype)" = "/out/grype: $(go env GOVERSION)"
+    go mod edit -replace "github.com/blakesmith/ar=github.com/sbomify/ar@${AR_FORK_COMMIT}" \
+    && go mod tidy \
+    && go build -tags "containers_image_openpgp,exclude_graphdriver_btrfs" -ldflags="-s -w -X main.version=${GRYPE_VERSION#v}" -o /out/grype ./cmd/grype \
+    && test "$(go version /out/grype)" = "/out/grype: $(go env GOVERSION)" \
+    && go version -m /out/grype | grep -Eq "=>[[:space:]]+github.com/sbomify/ar[[:space:]]+v0\.0\.0-[0-9]{14}-$(printf '%.12s' "$AR_FORK_COMMIT")([[:space:]]|\$)" \
+    || { echo "grype binary does not report the github.com/sbomify/ar fork at ${AR_FORK_COMMIT}" >&2; exit 1; }
 
 FROM rootfs AS rootfs-with-scanners
 COPY --from=trivy /out/trivy /rootfs/usr/local/bin/trivy
