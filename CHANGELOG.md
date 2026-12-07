@@ -4,8 +4,16 @@ All notable changes are recorded here. Versions follow semantic versioning.
 
 ## Unreleased
 
+## 0.9.9 - 2026-12-07
+
 ### Security
-- Grype is built with the fixed github.com/sbomify/ar fork (commit 4e0f3d6) in place of github.com/blakesmith/ar, fixing GO-2026-6905 (#399). A crafted .deb in a scanned image could crash the Grype process through a negative member size in an ar header. The Grype version is unchanged (v0.122.1).
+- Bumped serde_json from 1.0.154 to 1.0.157, fixing RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Both advisories were published on 2026-12-06 and made `cargo audit` fail the required Rust check on main (PR #515).
+- Grype is built with the fixed github.com/sbomify/ar fork (commit 4e0f3d6ee7e1) in place of github.com/blakesmith/ar, fixing GO-2026-6905 (#399). A crafted .deb in a scanned image could crash the Grype process through a negative member size in an ar header. The Grype version is unchanged (v0.122.1) (PR #516).
+
+### Upgrade notes
+- No migration.
+- The bundled scanners are unchanged: Grype v0.122.1 and Trivy v0.76.2 (built with klauspost/compress v1.20.5).
+- Behaviour is unchanged, except that Grype no longer panics on a negative-size ar member.
 
 ## 0.9.8 - 2026-12-05
 
