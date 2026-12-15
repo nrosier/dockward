@@ -4,9 +4,16 @@ All notable changes are recorded here. Versions follow semantic versioning.
 
 ## Unreleased
 
+## 0.9.10 - 2026-12-15
+
 ### Security
 - The Go standard library is now go1.27.5, fixing CVE-2026-97050 (issue #521) in the source-built Trivy and Grype and in the builder image.
 - golang.org/x/net is forced to v0.65.0 in both source-built scanners, fixing CVE-2026-97044 (issue #520). Trivy v0.76.2 and Grype v0.122.1 pin v0.62.0. The scanner versions are unchanged.
+
+### Upgrade notes
+- No migration.
+- The bundled Trivy and Grype are rebuilt with Go 1.27.5 and golang.org/x/net v0.65.0.
+- The scanner versions are unchanged: Trivy v0.76.2 and Grype v0.122.1.
 
 ## 0.9.9 - 2026-12-07
 
