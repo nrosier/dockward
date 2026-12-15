@@ -4,7 +4,7 @@
 # Usage: scripts/check-scanner-versions.sh [Dockerfile] [CHANGELOG.md] [image]
 #   Static mode (default, runs in CI without a build): the Dockerfile "# trivy vX.Y.Z" and
 #   "# grype vX.Y.Z" comments, the ARG <NAME>_VERSION and ARG <NAME>_COMMIT source pins and
-#   ARG GO_VERSION must equal the expected values below, and CHANGELOG.md must carry a
+#   ARG GO_VERSION and ARG X_NET_VERSION must equal the expected values below, and CHANGELOG.md must carry a
 #   "Bundled scanners" line naming both versions.
 #   Image mode (optional, needs docker and a built image, for example dockward:latest): also runs
 #     docker run --rm --entrypoint /usr/local/bin/trivy <image> --version
@@ -18,7 +18,8 @@ EXPECTED_TRIVY="v0.76.2"
 EXPECTED_TRIVY_COMMIT="3f6334d223b52188324af3b9923b4249cd206652"
 EXPECTED_GRYPE="v0.122.1"
 EXPECTED_GRYPE_COMMIT="8f3ddeddc4a4ed6314248aaf0a7c510f98db8882"
-EXPECTED_GO="go1.27.4"
+EXPECTED_GO="go1.27.5"
+EXPECTED_X_NET="v0.65.0"
 
 dockerfile="${1:-Dockerfile}"
 changelog="${2:-CHANGELOG.md}"
@@ -67,6 +68,14 @@ if [ "$got_go" = "$EXPECTED_GO" ]; then
   echo "ok: Dockerfile builds the scanners with ${got_go}"
 else
   echo "FAIL: Dockerfile ARG GO_VERSION is '${got_go}', expected ${EXPECTED_GO}" >&2
+  fail=1
+fi
+
+got_x_net="$(arg_value X_NET_VERSION)"
+if [ "$got_x_net" = "$EXPECTED_X_NET" ]; then
+  echo "ok: Dockerfile forces golang.org/x/net ${got_x_net}"
+else
+  echo "FAIL: Dockerfile ARG X_NET_VERSION is '${got_x_net}', expected ${EXPECTED_X_NET}" >&2
   fail=1
 fi
 
