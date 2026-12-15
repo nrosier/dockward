@@ -49,9 +49,10 @@ RUN apk add --no-cache ca-certificates \
 # scripts/check-scanner-versions.sh (CI and the release steps). CGO_ENABLED=0 keeps each binary
 # static, so it runs on scratch. GOTOOLCHAIN=local forbids a toolchain download, so the build
 # uses the pinned image's Go or fails. The output is linux/amd64, the platform the image ships for.
-# Go builder: golang:1.27.4-alpine, pinned by index digest.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS gobuild
-ARG GO_VERSION=go1.27.4
+# Go builder: golang:1.27.5-alpine, pinned by index digest. go1.27.5 fixes the Go standard library
+# advisory CVE-2026-97050 (issue #521) in the builder and in both scanners built with it.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS gobuild
+ARG GO_VERSION=go1.27.5
 RUN apk add --no-cache git \
     && test "$(go env GOVERSION)" = "$GO_VERSION" \
     || { echo "builder Go is $(go env GOVERSION), expected $GO_VERSION" >&2; exit 1; }
@@ -64,21 +65,27 @@ ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
 # The module github.com/klauspost/compress is forced to v1.20.5 (upstream v0.76.2 pins v1.20.1,
 # which carries CVE-2026-116591, issue #387; v1.20.2 is the first fixed version). `go get` edits
 # go.mod and go.sum in the cloned source only, and the build fails unless the binary reports it.
+# The module golang.org/x/net is forced to v0.65.0 (upstream v0.76.2 pins v0.62.0, which carries
+# CVE-2026-97044, issue #520; v0.64.0 is the first fixed version), the same way, with the same guard.
+# The Go standard library is go1.27.5 from the builder (CVE-2026-97050, issue #521).
 FROM gobuild AS trivy
 ARG TRIVY_VERSION=v0.76.2
 ARG TRIVY_COMMIT=3f6334d223b52188324af3b9923b4249cd206652
 ARG KLAUSPOST_COMPRESS_VERSION=v1.20.5
+ARG X_NET_VERSION=v0.65.0
 WORKDIR /src/trivy
 RUN git clone --quiet --depth 1 --branch "$TRIVY_VERSION" https://github.com/aquasecurity/trivy.git . \
     && test "$(git rev-parse HEAD)" = "$TRIVY_COMMIT" \
     || { echo "trivy $TRIVY_VERSION does not resolve to $TRIVY_COMMIT" >&2; exit 1; }
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go get "github.com/klauspost/compress@${KLAUSPOST_COMPRESS_VERSION}" \
+    go get "github.com/klauspost/compress@${KLAUSPOST_COMPRESS_VERSION}" "golang.org/x/net@${X_NET_VERSION}" \
     && go build -ldflags="-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" -o /out/trivy ./cmd/trivy \
     && test "$(go version /out/trivy)" = "/out/trivy: $(go env GOVERSION)" \
     && go version -m /out/trivy | grep -Eq "github.com/klauspost/compress[[:space:]]+${KLAUSPOST_COMPRESS_VERSION}[[:space:]]" \
-    || { echo "trivy binary does not report klauspost/compress ${KLAUSPOST_COMPRESS_VERSION}" >&2; exit 1; }
+    || { echo "trivy binary does not report klauspost/compress ${KLAUSPOST_COMPRESS_VERSION}" >&2; exit 1; } \
+    && go version -m /out/trivy | grep -Eq "dep[[:space:]]+golang.org/x/net[[:space:]]+${X_NET_VERSION}([[:space:]]|\$)" \
+    || { echo "trivy binary does not report golang.org/x/net ${X_NET_VERSION}" >&2; exit 1; }
 
 # grype v0.122.1
 # Tag v0.122.1 is an annotated tag (object 7f47ebe808ea6c8162d3bc630efc237c533c545c) on commit
@@ -92,10 +99,15 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # and go.sum in the cloned source only, and the build fails unless the binary reports the fork.
 # REMOVE the replace, AR_FORK_COMMIT and the fork guard once upstream blakesmith/ar is fixed and
 # Grype ships with that version.
+# The module golang.org/x/net is forced to v0.65.0 (upstream v0.122.1 pins v0.62.0, which carries
+# CVE-2026-97044, issue #520; v0.64.0 is the first fixed version) with `go get` before the tidy, and
+# the build fails unless the binary reports it. The Go standard library is go1.27.5 from the
+# builder (CVE-2026-97050, issue #521).
 FROM gobuild AS grype
 ARG GRYPE_VERSION=v0.122.1
 ARG GRYPE_COMMIT=8f3ddeddc4a4ed6314248aaf0a7c510f98db8882
 ARG AR_FORK_COMMIT=4e0f3d6ee7e13b3a9d540f26dd28cbafd0527fbf
+ARG X_NET_VERSION=v0.65.0
 WORKDIR /src/grype
 RUN git clone --quiet --depth 1 --branch "$GRYPE_VERSION" https://github.com/anchore/grype.git . \
     && test "$(git rev-parse HEAD)" = "$GRYPE_COMMIT" \
@@ -103,11 +115,14 @@ RUN git clone --quiet --depth 1 --branch "$GRYPE_VERSION" https://github.com/anc
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go mod edit -replace "github.com/blakesmith/ar=github.com/sbomify/ar@${AR_FORK_COMMIT}" \
+    && go get "golang.org/x/net@${X_NET_VERSION}" \
     && go mod tidy \
     && go build -tags "containers_image_openpgp,exclude_graphdriver_btrfs" -ldflags="-s -w -X main.version=${GRYPE_VERSION#v}" -o /out/grype ./cmd/grype \
     && test "$(go version /out/grype)" = "/out/grype: $(go env GOVERSION)" \
     && go version -m /out/grype | grep -Eq "=>[[:space:]]+github.com/sbomify/ar[[:space:]]+v0\.0\.0-[0-9]{14}-$(printf '%.12s' "$AR_FORK_COMMIT")([[:space:]]|\$)" \
-    || { echo "grype binary does not report the github.com/sbomify/ar fork at ${AR_FORK_COMMIT}" >&2; exit 1; }
+    || { echo "grype binary does not report the github.com/sbomify/ar fork at ${AR_FORK_COMMIT}" >&2; exit 1; } \
+    && go version -m /out/grype | grep -Eq "dep[[:space:]]+golang.org/x/net[[:space:]]+${X_NET_VERSION}([[:space:]]|\$)" \
+    || { echo "grype binary does not report golang.org/x/net ${X_NET_VERSION}" >&2; exit 1; }
 
 FROM rootfs AS rootfs-with-scanners
 COPY --from=trivy /out/trivy /rootfs/usr/local/bin/trivy

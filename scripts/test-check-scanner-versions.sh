@@ -56,7 +56,7 @@ esac
 S
 cat > "$tmp/bin/go" <<'S'
 #!/usr/bin/env bash
-[ "$1" = version ] && echo "$2: ${STUB_GO:-go1.27.4}"
+[ "$1" = version ] && echo "$2: ${STUB_GO:-go1.27.5}"
 S
 chmod +x "$tmp/bin/docker" "$tmp/bin/go"
 expect 0 "image reports the pinned versions and Go" env PATH="$tmp/bin:$PATH" bash "$check" "$root/Dockerfile" "$root/CHANGELOG.md" img:test

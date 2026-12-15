@@ -10,6 +10,9 @@
 #   - a check that the clone's HEAD equals $<NAME>_COMMIT.
 # The grype stage also pins the ar fork (#399): "ARG AR_FORK_COMMIT=<40 hex>", and a replace of
 # github.com/blakesmith/ar by github.com/sbomify/ar@${AR_FORK_COMMIT}.
+# Each scanner stage also forces golang.org/x/net (CVE-2026-97044, #520): "ARG X_NET_VERSION=vX.Y.Z"
+# (the same version in both stages), a `go get "golang.org/x/net@${X_NET_VERSION}"` before the build,
+# and a guard that fails the build unless `go version -m` on the binary reports that version.
 # And a builder stage "FROM [--platform=...] golang:<v>-alpine@sha256:<64 hex> AS gobuild" with
 # "ARG GO_VERSION=go<v>" equal to the image tag's Go release.
 # --remote (needs network and git): also checks that each upstream tag resolves to the pinned commit
@@ -100,7 +103,34 @@ check_ar_fork() {
   echo "ok: grype ar fork github.com/sbomify/ar@${fork}"
 }
 
+check_x_net() {
+  local name="$1" stage ver
+  # The text of the stage: from its FROM line to the next FROM line.
+  stage="$(awk -v n="$name" '/^FROM /{ on = ($0 == "FROM gobuild AS " n) } on' "$dockerfile")"
+  ver="$(printf '%s\n' "$stage" | grep -E '^ARG X_NET_VERSION=v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 | sed -E 's/^ARG X_NET_VERSION=//' || true)"
+  if [ -z "$ver" ]; then
+    bad "${name} stage has no 'ARG X_NET_VERSION=vX.Y.Z' pin"
+    return
+  fi
+  if ! printf '%s\n' "$stage" | grep -Fq 'go get ' || ! printf '%s\n' "$stage" | grep -Fq '"golang.org/x/net@${X_NET_VERSION}"'; then
+    bad "${name} build does not force golang.org/x/net@\${X_NET_VERSION} with go get"
+    return
+  fi
+  if ! printf '%s\n' "$stage" | grep -Fq "go version -m /out/${name} | grep -Eq \"dep[[:space:]]+golang.org/x/net[[:space:]]+\${X_NET_VERSION}"; then
+    bad "${name} build does not check that the binary reports golang.org/x/net \${X_NET_VERSION}"
+    return
+  fi
+  echo "ok: ${name} forces golang.org/x/net ${ver}"
+  XNET_VERSIONS="${XNET_VERSIONS:-} ${ver}"
+}
+
+XNET_VERSIONS=""
 check trivy aquasecurity/trivy
 check grype anchore/grype
 check_ar_fork
+check_x_net trivy
+check_x_net grype
+if [ "$(printf '%s\n' $XNET_VERSIONS | sort -u | wc -l | tr -d ' ')" -gt 1 ]; then
+  bad "the trivy and grype stages pin different golang.org/x/net versions:${XNET_VERSIONS}"
+fi
 exit "$fail"
