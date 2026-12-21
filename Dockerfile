@@ -51,7 +51,7 @@ RUN apk add --no-cache ca-certificates \
 # uses the pinned image's Go or fails. The output is linux/amd64, the platform the image ships for.
 # Go builder: golang:1.27.5-alpine, pinned by index digest. go1.27.5 fixes the Go standard library
 # advisory CVE-2026-97050 (issue #521) in the builder and in both scanners built with it.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS gobuild
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS gobuild
 ARG GO_VERSION=go1.27.5
 RUN apk add --no-cache git \
     && test "$(go env GOVERSION)" = "$GO_VERSION" \
